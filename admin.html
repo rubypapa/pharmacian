@@ -55,17 +55,21 @@ td.num{font-variant-numeric:tabular-nums}
 <div data-shell></div>
 <div class="wrap">
   <h1>배송 명단</h1>
-  <p class="sub">주문을 받은 순서로 보여줍니다. 결제완료 건을 체크해 <b>발주완료로</b> 넘기면 발주완료 칸으로 옮겨갑니다. 필요한 칸을 고르고 CSV로 내려받습니다. 이 화면은 관리자에게만 열립니다.</p>
+  <p class="sub">주문을 받은 순서로 보여줍니다. 결제완료 건을 체크해 <b>발주완료로</b> 넘기면 발주완료 칸으로 옮겨갑니다. 필요한 칸을 고르고 CSV로 내려받습니다.
+    <b>결제취소</b>는 한 건씩 — 토스페이먼츠에서 실제로 취소·환불된 뒤 이 명단이 「취소」로 바뀝니다. 토스 상점관리자에서 취소한 건도 화면을 열 때 토스와 대조해 「취소」로 맞춥니다. 이 화면은 관리자에게만 열립니다.</p>
 
   <div class="bar" id="bar" hidden>
     <button type="button" data-f="all" class="on">전체</button>
     <button type="button" data-f="paid">결제완료</button>
     <button type="button" data-f="ordered">발주완료</button>
     <button type="button" data-f="awaiting">입금대기</button>
+    <button type="button" data-f="canceled">취소</button>
     <button type="button" id="reload">새로고침</button>
+    <button type="button" id="tossSync">토스와 대조</button>
     <button type="button" id="csv">CSV로 내려받기</button>
     <button type="button" id="poCsv">발주서 양식 엑셀</button>
     <button type="button" id="listOrdered">체크한 것 발주완료로</button>
+    <button type="button" id="payCancel" class="danger">체크한 것 결제취소</button>
     <span class="grow" id="count"></span>
   </div>
   <p id="poWarn" style="margin:8px 0 0;font-size:13px;color:#B3261E;font-weight:700;line-height:1.6"></p>
@@ -92,8 +96,8 @@ td.num{font-variant-numeric:tabular-nums}
 
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   // ★'발주시각' = 관리자가 발주완료로 넘긴 시각(뷰 ph_order_sheet 의 새 칸).
-  // ★'취소' = 누가 취소했나(고객취소/관리자취소)와 그 시각.
-  const COLS = ['접수','상태','발주시각','취소','주문번호','품목','금액','받는분','연락처','주소','배송메모'];
+  // ★'취소' = 누가 취소했나(고객취소/관리자취소/토스취소)와 그 시각. '취소사유' = 토스에 기록된 사유(뷰 ph_order_sheet 맨 뒤 칸 · 2026-10-28).
+  const COLS = ['접수','상태','발주시각','취소','취소사유','주문번호','품목','금액','받는분','연락처','주소','배송메모'];
   const 상태말 = { paid: '결제완료', ordered: '발주완료', awaiting: '입금대기(가상계좌)', pending: '미결제', canceled: '취소', failed: '실패' };
   let rows = [], filter = 'all';
 
@@ -122,10 +126,12 @@ td.num{font-variant-numeric:tabular-nums}
   }
 
   let 세션 = null;   // ★현재 세션. 콜백이 채운다 — getSession() 을 다시 부르지 않는다.
+  let 대조함 = false; // ★토스와 대조는 화면을 연 뒤 첫 불러오기에 한 번 자동으로 돈다(그 뒤는 「토스와 대조」 단추).
 
   async function load() {
     const session = 세션;
     if (!session) { say('관리자 계정으로 로그인해 주세요.<br><a href="join.html?back=admin">로그인하러 가기</a>'); return; }
+    if (!대조함) { 대조함 = true; await syncToss(true); }
     say('불러오는 중입니다…');
     let res;
     try {
@@ -309,6 +315,78 @@ td.num{font-variant-numeric:tabular-nums}
     await load();
   }
   $('#listOrdered').addEventListener('click', markOrdered);
+
+  /* ★결제취소(2026-10-28 루비 「관리자 화면에 결제취소 단추」). 한 건씩.
+     순서 = 서버(ph-admin-orders cancelPayment)가 토스 취소 API 를 먼저 부르고, ★토스가 CANCELED 를 준 뒤에만 명단을 「취소」로 바꾼다.
+     가상계좌로 입금된 건은 토스가 환불받을 계좌를 요구한다(428) → 여기서 계좌를 받아 다시 보낸다. */
+  const BANK_HINT = '은행 코드 두 자리(토스 코드) — 국민 06 · 신한 88 · 우리 20 · 하나 81 · 농협 11 · 기업 03 · 카카오뱅크 90 · 토스뱅크 92 · 케이뱅크 89 · SC제일 23 · 새마을 45 · 우체국 71 · 부산 32 · 대구 31';
+  const 취소대상 = new Set(['paid', 'ordered', 'awaiting']);
+  async function cancelPayment() {
+    const ids = listPicked();
+    if (ids.length !== 1) { alert('결제취소는 한 건씩 합니다. 한 줄만 체크해 주세요. (지금 ' + ids.length + '건)'); return; }
+    const id = ids[0];
+    const row = rows.find(r => String(r['주문번호']) === id);
+    if (!row) { alert('명단에서 주문을 찾지 못했습니다. 새로고침 후 다시 시도해 주세요.'); return; }
+    if (!취소대상.has(row['상태'])) { alert((상태말[row['상태']] || row['상태']) + ' 건은 결제취소 대상이 아닙니다(결제완료·발주완료·입금대기만).'); return; }
+    const reason = prompt('취소 사유 — 토스페이먼츠에 그대로 기록됩니다(200자 이내).', '고객 요청 취소');
+    if (reason === null) return;
+    if (!confirm('이 주문의 결제를 취소하겠습니까?' + NL + NL + id + NL + (상태말[row['상태']] || row['상태']) + ' · ' + Number(row['금액'] || 0).toLocaleString('ko-KR') + '원 · ' + (row['받는분'] || '') + NL + NL +
+                 '★토스페이먼츠에서 실제로 결제가 취소되고 전액 환불됩니다. 되돌릴 수 없습니다.' + NL + (row['상태'] === 'ordered' ? '★발주완료 건입니다. 물건 회수는 따로 챙겨야 합니다.' + NL : ''))) return;
+    let payload = { action: 'cancelPayment', orderId: id, reason: reason.trim() || '관리자 취소' };
+    let r = await callAdminRaw(payload);
+    if (r && r.status === 428) {
+      // 가상계좌 입금 뒤 환불 → 환불받을 계좌
+      const bank = prompt('가상계좌로 입금된 결제라 환불받을 계좌가 필요합니다.' + NL + BANK_HINT, '');
+      if (bank === null) return;
+      const acct = prompt('환불받을 계좌번호(숫자만)', ''); if (acct === null) return;
+      const holder = prompt('예금주 이름', row['받는분'] || ''); if (holder === null) return;
+      payload = Object.assign({}, payload, { refundAccount: { bank: bank.trim(), accountNumber: acct.replace(/[^0-9]/g, ''), holderName: holder.trim() } });
+      r = await callAdminRaw(payload);
+    }
+    if (!r) return;
+    if (!r.ok) { alert('결제취소를 하지 못했습니다.' + NL + (r.body && r.body.error ? r.body.error : '') + NL + '(' + r.status + ')' + NL + NL + '★명단은 바뀌지 않았습니다. 토스 상점관리자에서 상태를 확인해 주세요.'); return; }
+    const b = r.body || {};
+    // ★서버(함수)가 아직 이 액션을 모르면 명단이 그대로 돌아온다. 그때 '성공'처럼 보이면 안 된다(돈은 그대로다).
+    if (b.canceledAtToss !== true && b.alreadyCanceledAtToss !== true) { alert('서버에 결제취소 기능이 아직 올라가지 않았습니다. 명단도 토스도 바뀌지 않았습니다.' + NL + '관리자에게 알려 주세요.'); return; }
+    if (b.alreadyCanceledAtToss) alert('이 결제는 토스에서 이미 취소돼 있었습니다. 명단을 「취소」로 맞췄습니다.');
+    else if (b.written === false) alert('토스 취소는 됐지만 명단 상태를 바꾸지 못했습니다.' + NL + (b.warn || '') );
+    else alert('결제가 취소되었습니다.' + NL + id + NL + '취소 금액 ' + Number(b.cancelAmount || row['금액'] || 0).toLocaleString('ko-KR') + '원 · 환불은 카드사·은행 일정에 따라 며칠 걸릴 수 있습니다.');
+    await load();
+  }
+  // callAdmin 은 실패를 alert 로 삼키는데, 결제취소는 428(계좌 필요)을 가려 받아야 해서 상태코드까지 돌려주는 판을 따로 둔다.
+  async function callAdminRaw(payload) {
+    const session = 세션;
+    if (!session) { alert('로그인이 풀렸습니다. 새로고침 후 다시 시도해 주세요.'); return null; }
+    let res;
+    try {
+      res = await fetch(`${C.SUPABASE_URL}/functions/v1/ph-admin-orders`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify(payload),
+      });
+    } catch (e) { alert('서버에 닿지 못했습니다. 잠시 후 다시 시도해 주세요.'); return null; }
+    if (res.status === 404) { alert('이 계정으로는 할 수 없는 일입니다.'); return null; }
+    let body = null; try { body = await res.json(); } catch (e) {}
+    return { ok: res.ok, status: res.status, body };
+  }
+  $('#payCancel').addEventListener('click', cancelPayment);
+
+  /* ★토스와 대조(2026-10-28 루비 「토스에서 결제취소한 건 홈페이지에 연동」).
+     웹훅(ph-payment-webhook·ph-deposit-webhook)이 1차고, 이건 웹훅을 놓쳤을 때의 안전망 — 결제완료·발주완료·입금대기 최근 60건을 토스에 다시 물어
+     토스가 CANCELED 인 건을 명단에서 「취소」로 맞춘다. 화면을 열 때 한 번 자동으로 돌고, 단추로도 돈다. */
+  async function syncToss(quiet) {
+    if (!quiet) say('토스와 대조하는 중입니다…');
+    const r = await callAdminRaw({ action: 'syncToss' });
+    if (!r) return;
+    if (!r.ok) { $('#poWarn').textContent = '토스와 대조하지 못했습니다. ' + (r.body && r.body.error ? r.body.error : '') + ' (' + r.status + ')'; return; }
+    const b = r.body || {};
+    if (typeof b.checked !== 'number') { $('#poWarn').textContent = '서버에 「토스와 대조」가 아직 올라가지 않았습니다.'; return; }
+    const parts = ['토스와 대조함 · 확인 ' + b.checked + '건'];
+    if (b.canceled && b.canceled.length) parts.push('★토스에서 취소된 건을 「취소」로 맞춤 ' + b.canceled.length + '건: ' + b.canceled.join(', '));
+    if (b.partial && b.partial.length) parts.push('★부분취소 상태(이 화면은 안 다룸 · 토스 상점관리자에서 확인) ' + b.partial.length + '건: ' + b.partial.join(', '));
+    if (b.depositDone && b.depositDone.length) parts.push('★입금은 됐는데 입금대기로 남은 건(입금 웹훅 미수신) ' + b.depositDone.length + '건: ' + b.depositDone.join(', '));
+    if (b.failed && b.failed.length) parts.push('토스 조회 실패 ' + b.failed.length + '건: ' + b.failed.join(', '));
+    $('#poWarn').textContent = parts.join(' / ');
+  }
+  $('#tossSync').addEventListener('click', async () => { await syncToss(false); await load(); });
 
   // ★onAuthStateChange 콜백은 인증 락을 ★쥔 채로 돈다. 그 안에서 getSession() 을 부르면
   //   자기가 쥔 락을 자기가 기다려 ★영영 안 끝난다(2026-09-01 라이브 실측 — 8.9초 무응답,
