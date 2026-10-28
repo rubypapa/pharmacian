@@ -97,7 +97,7 @@ td.num{font-variant-numeric:tabular-nums}
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   // ★'발주시각' = 관리자가 발주완료로 넘긴 시각(뷰 ph_order_sheet 의 새 칸).
   // ★'취소' = 누가 취소했나(고객취소/관리자취소/토스취소)와 그 시각. '취소사유' = 토스에 기록된 사유(뷰 ph_order_sheet 맨 뒤 칸 · 2026-10-28).
-  const COLS = ['접수','상태','발주시각','취소','취소사유','주문번호','품목','금액','받는분','연락처','주소','배송메모'];
+  const COLS = ['접수','상태','발주시각','취소','취소사유','주문번호','품목','금액','결제수단','환불계좌','받는분','연락처','주소','배송메모'];
   const 상태말 = { paid: '결제완료', ordered: '발주완료', awaiting: '입금대기(가상계좌)', pending: '미결제', canceled: '취소', failed: '실패' };
   let rows = [], filter = 'all';
 
@@ -336,7 +336,7 @@ td.num{font-variant-numeric:tabular-nums}
     let r = await callAdminRaw(payload);
     if (r && r.status === 428) {
       // 가상계좌 입금 뒤 환불 → 환불받을 계좌
-      const bank = prompt('가상계좌로 입금된 결제라 환불받을 계좌가 필요합니다.' + NL + BANK_HINT, '');
+      const bank = prompt('가상계좌로 입금된 결제인데 고객이 내 주문에서 환불 계좌를 적어 두지 않았습니다. 고객에게 받아서 넣어 주세요.' + NL + BANK_HINT, '');
       if (bank === null) return;
       const acct = prompt('환불받을 계좌번호(숫자만)', ''); if (acct === null) return;
       const holder = prompt('예금주 이름', row['받는분'] || ''); if (holder === null) return;
@@ -350,7 +350,8 @@ td.num{font-variant-numeric:tabular-nums}
     if (b.canceledAtToss !== true && b.alreadyCanceledAtToss !== true) { alert('서버에 결제취소 기능이 아직 올라가지 않았습니다. 명단도 토스도 바뀌지 않았습니다.' + NL + '관리자에게 알려 주세요.'); return; }
     if (b.alreadyCanceledAtToss) alert('이 결제는 토스에서 이미 취소돼 있었습니다. 명단을 「취소」로 맞췄습니다.');
     else if (b.written === false) alert('토스 취소는 됐지만 명단 상태를 바꾸지 못했습니다.' + NL + (b.warn || '') );
-    else alert('결제가 취소되었습니다.' + NL + id + NL + '취소 금액 ' + Number(b.cancelAmount || row['금액'] || 0).toLocaleString('ko-KR') + '원 · 환불은 카드사·은행 일정에 따라 며칠 걸릴 수 있습니다.');
+    else alert('결제가 취소되었습니다.' + NL + id + NL + '취소 금액 ' + Number(b.cancelAmount || row['금액'] || 0).toLocaleString('ko-KR') + '원 · 환불은 카드사·은행 일정에 따라 며칠 걸릴 수 있습니다.'
+      + (b.refundAccountFrom === 'customer' ? NL + '환불 계좌 = 고객이 내 주문에서 적어 둔 계좌로 보냈습니다.' : ''));
     await load();
   }
   // callAdmin 은 실패를 alert 로 삼키는데, 결제취소는 428(계좌 필요)을 가려 받아야 해서 상태코드까지 돌려주는 판을 따로 둔다.

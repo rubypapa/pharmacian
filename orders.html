@@ -1,7 +1,9 @@
 <!-- 내 주문 목록. 고객이 자기 주문을 보고, 결제 전(미결제)이면 스스로 취소하는 자리.
      ★취소는 브라우저가 하지 않는다 — ph-order-cancel(Edge Function)이 "정말 이 사람 주문인가"를
        DB로 확인한 뒤에만 상태를 바꾼다. 브라우저에는 만능키가 없다.
-     ★결제완료 건은 여기서 못 취소한다. 환불은 결제사 절차가 따로 있다. -->
+     ★결제완료 건은 여기서 못 취소한다. 환불은 결제사 절차가 따로 있다.
+     ★2026-10-28 루비 : 가상계좌로 결제한 주문엔 「환불 계좌」 입력칸을 둔다. 저장은 ph_refund_account(본인만 · RLS).
+       토스로 가는 순간은 관리자가 결제취소를 누를 때뿐(ph-admin-orders 가 refundReceiveAccount 에 실어 보낸다). -->
 <!doctype html>
 <html lang="ko">
 <head>
@@ -30,6 +32,16 @@ h1{font-size:22px;font-weight:800;letter-spacing:-.03em}
 .st-pending{background:#F3F4F6;color:#4B5563}
 .st-canceled{background:#FEE2E2;color:#991B1B}
 .st-failed{background:#FEE2E2;color:#991B1B}
+.st-awaiting{background:#FFF7ED;color:#9A3412}
+.refund{margin-top:12px;padding:12px 14px;border:1px dashed var(--line);border-radius:10px;background:var(--page);font-size:13.5px;line-height:1.6}
+.refund b{font-weight:800}
+.refund .have{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.refund form{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.refund select,.refund input{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);min-width:0}
+.refund .full{grid-column:1/-1}
+.refund .hint{grid-column:1/-1;font-size:12.5px;color:var(--ink-3)}
+.refund button{padding:8px 12px;font-size:13px}
+@media(max-width:520px){ .refund form{grid-template-columns:1fr} }
 .oid{font-size:12.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
 .when{margin-left:auto;font-size:12.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
 .items{margin-top:10px;font-size:15px;font-weight:700;line-height:1.5}
@@ -52,7 +64,8 @@ button[disabled]{opacity:.45;cursor:default}
 <div class="wrap">
   <h1>내 주문</h1>
   <p class="sub">주문을 보시고, 결제 전이라면 직접 취소하실 수 있습니다.<br>
-    결제가 끝난 주문은 이 화면에서 취소되지 않습니다 — 환불은 고객센터로 알려 주세요.</p>
+    결제가 끝난 주문은 이 화면에서 취소되지 않습니다 — 환불은 고객센터로 알려 주세요.<br>
+    가상계좌로 결제하셨다면 <b>환불 계좌</b>를 미리 적어 두세요. 취소·환불 때 그 계좌로 돌려드립니다.</p>
 
   <div id="out" class="msg">불러오는 중…</div>
   <div id="err" class="err" hidden></div>
@@ -78,7 +91,16 @@ button[disabled]{opacity:.45;cursor:default}
   //   getSession() 이 영영 안 끝난다(2026-09-01 실측).
   const sb = (window.PH_SB && window.PH_SB()) || window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON);
 
-  const 상태말 = { paid: '결제완료', ordered: '발주완료', pending: '미결제', canceled: '취소됨', failed: '실패' };
+  const 상태말 = { paid: '결제완료', ordered: '발주완료', awaiting: '입금대기', pending: '미결제', canceled: '취소됨', failed: '실패' };
+  // ★환불 계좌 칸을 보일 주문 = 가상계좌로 결제했고 토스에 결제 기록이 있는 상태(입금대기·결제완료·발주완료).
+  const 환불계좌대상 = new Set(['awaiting', 'paid', 'ordered']);
+  // 토스 은행 코드 2자리(docs.tosspayments.com/codes/org-codes · 2026-10-28 조회) — 고객은 이름만 고른다.
+  const BANKS = [['06','KB국민은행'],['88','신한은행'],['20','우리은행'],['81','하나은행'],['11','NH농협은행'],['12','단위농협(지역농축협)'],
+    ['03','IBK기업은행'],['90','카카오뱅크'],['92','토스뱅크'],['89','케이뱅크'],['23','SC제일은행'],['27','씨티은행'],['45','새마을금고'],['48','신협'],
+    ['71','우체국'],['50','저축은행'],['32','부산은행'],['39','경남은행'],['31','iM뱅크(대구)'],['34','광주은행'],['37','전북은행'],['35','제주은행'],
+    ['07','Sh수협은행'],['30','수협중앙회'],['02','한국산업은행'],['64','산림조합'],['54','홍콩상하이은행'],['60','Bank of America']];
+  const 은행이름 = (code) => (BANKS.find((b) => b[0] === code) || [code, code])[1];
+  let 환불계좌 = {};   // order_id → {bank, account_number, holder_name}
   // ★취소 버튼을 보여줄 상태. 결제완료(paid)는 여기 없다 — 서버도 막지만 화면에서도 안 보여준다.
   const 취소가능 = new Set(['pending']);
 
@@ -100,6 +122,7 @@ button[disabled]{opacity:.45;cursor:default}
     $('#out').innerHTML = rows.map((r) => {
       const st = r.status || '';
       const can = 취소가능.has(st);
+      const 환불칸 = (r.pay_method === '가상계좌' && 환불계좌대상.has(st)) ? refundBlock(r.order_id, 환불계좌[r.order_id]) : '';
       return `<div class="card" data-oid="${esc(r.order_id)}">
         <div class="row1">
           <span class="st st-${esc(st)}">${esc(상태말[st] || st)}</span>
@@ -114,14 +137,56 @@ button[disabled]{opacity:.45;cursor:default}
             st === 'paid' ? '결제가 끝난 주문입니다. 환불은 고객센터로 알려 주세요.'
             : st === 'ordered' ? '발주가 나간 주문입니다. 곧 배송됩니다.'
             : st === 'canceled' ? '취소된 주문입니다.'
+            : st === 'awaiting' ? '가상계좌 입금을 기다리고 있습니다.'
             : can ? '결제 전이라 직접 취소하실 수 있습니다.' : ''
           }</span>
-        </div>
+        </div>${환불칸}
       </div>`;
     }).join('');
 
     $('#out').querySelectorAll('[data-cancel]').forEach((b) =>
       b.addEventListener('click', () => cancel(b.dataset.cancel, b)));
+    $('#out').querySelectorAll('[data-refund-edit]').forEach((b) =>
+      b.addEventListener('click', () => { const c = b.closest('.refund'); c.querySelector('.have').hidden = true; c.querySelector('form').hidden = false; }));
+    $('#out').querySelectorAll('.refund form').forEach((f) => f.addEventListener('submit', (e) => { e.preventDefault(); saveRefund(f); }));
+  }
+
+  // 환불 계좌 칸. 있으면 가려서 보여주고(끝 4자리), 없으면 입력 폼.
+  function refundBlock(orderId, cur) {
+    const have = cur ? `<div class="have"><span><b>환불 계좌</b> ${esc(은행이름(cur.bank))} ****${esc(String(cur.account_number).slice(-4))} ${esc(cur.holder_name)}</span>
+        <button type="button" data-refund-edit="1">고치기</button></div>` : `<div class="have"><span><b>환불 계좌</b>를 적어 두시면 취소·환불 때 바로 그 계좌로 돌려드립니다.</span>
+        <button type="button" data-refund-edit="1">입력하기</button></div>`;
+    const opts = BANKS.map((b) => `<option value="${b[0]}"${cur && cur.bank === b[0] ? ' selected' : ''}>${esc(b[1])}</option>`).join('');
+    return `<div class="refund" data-oid="${esc(orderId)}">${have}
+      <form hidden>
+        <select name="bank" required><option value="">은행 선택</option>${opts}</select>
+        <input name="account" inputmode="numeric" placeholder="계좌번호(숫자만)" value="${cur ? esc(cur.account_number) : ''}" required>
+        <input name="holder" class="full" placeholder="예금주" value="${cur ? esc(cur.holder_name) : ''}" maxlength="30" required>
+        <span class="hint">★예금주가 입금하신 분 이름과 같아야 환불됩니다(은행 확인). 이 계좌는 환불할 때만 결제대행사(토스페이먼츠)에 전달됩니다.</span>
+        <span class="full"><button type="submit">저장</button> <button type="button" data-refund-cancel="1" onclick="this.closest('.refund').querySelector('form').hidden=true;this.closest('.refund').querySelector('.have').hidden=false">닫기</button></span>
+      </form></div>`;
+  }
+
+  async function saveRefund(form) {
+    const box = form.closest('.refund');
+    const orderId = box.dataset.oid;
+    const bank = form.bank.value;
+    const account = form.account.value.replace(/[^0-9]/g, '');
+    const holder = form.holder.value.trim();
+    if (!/^[0-9]{2}$/.test(bank)) { alert('은행을 골라 주세요.'); return; }
+    if (!/^[0-9]{6,20}$/.test(account)) { alert('계좌번호는 숫자만 6~20자리로 적어 주세요.'); return; }
+    if (!holder) { alert('예금주를 적어 주세요.'); return; }
+    if (!세션 || !세션.user) { location.href = 'join.html'; return; }
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = '저장 중…';
+    // ★본인 주문에만 쓸 수 있다(RLS). 남의 주문번호를 넣어도 서버가 거절한다.
+    const { error } = await sb.from('ph_refund_account').upsert(
+      { order_id: orderId, user_id: 세션.user.id, bank, account_number: account, holder_name: holder, updated_at: new Date().toISOString() },
+      { onConflict: 'order_id' });
+    btn.disabled = false; btn.textContent = '저장';
+    if (error) { alert('저장하지 못했습니다. ' + (error.message || '') + '\n(취소된 주문이거나 아직 결제 기록이 없는 주문엔 적을 수 없습니다)'); return; }
+    환불계좌[orderId] = { bank, account_number: account, holder_name: holder };
+    alert('환불 계좌를 저장했습니다.');
+    await load();
   }
 
   async function cancel(orderId, btn) {
@@ -168,6 +233,11 @@ button[disabled]{opacity:.45;cursor:default}
       $('#err').textContent = '★서버에 이 화면이 아직 올라가지 않았을 수 있습니다. 잠시 후 다시 시도해 주세요.';
       return;
     }
+    // 환불 계좌(본인 것만 · RLS). 실패해도 주문 목록은 보여준다.
+    try {
+      const { data: ra } = await sb.from('ph_refund_account').select('order_id,bank,account_number,holder_name');
+      환불계좌 = {}; (ra || []).forEach((x) => { 환불계좌[x.order_id] = x; });
+    } catch (_e) { /* 표가 아직 없으면 칸만 비어 보인다 */ }
     draw(data || []);
   }
 
