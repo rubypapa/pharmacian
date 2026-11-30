@@ -204,7 +204,8 @@ h1{font-size:26px;font-weight:800;letter-spacing:-.04em}
       ${dc ? `<div><span>첫 구매 15% 쿠폰</span><span class="num">-${won(dc)}원</span></div>` : ''}
       <div><span>배송비</span><span class="num">${n ? (sh === 0 ? '무료' : won(sh) + '원') : '-'}</span></div>
       <div class="tot"><span>결제 예정 금액</span><span class="num">${won(total())}원</span></div>
-      <button type="button" id="cbtn" class="cbtn">${coupon() ? '쿠폰 적용됨 · 해제하기' : '첫 구매 15% 쿠폰 적용'}</button>`;
+      <button type="button" id="cbtn" class="cbtn">${coupon() ? '쿠폰 적용됨 · 해제하기' : '첫 구매 15% 쿠폰 적용'}</button>
+      <p class="shipnote" style="margin:8px 0 0;font-size:11.5px;color:var(--muted,#888);line-height:1.6">한진택배 · 주문 후 영업일 기준 1~3일 이내 출고 · 당일출고는 오후 1:30 전까지 주문 물품에 한 해 진행됩니다.</p>`;
     const cb = $('#cbtn');
     if (cb) cb.addEventListener('click', () => {
       if (localStorage.getItem('ph_coupon') === '1') localStorage.removeItem('ph_coupon');
